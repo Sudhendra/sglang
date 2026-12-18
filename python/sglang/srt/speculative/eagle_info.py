@@ -9,6 +9,7 @@ from sglang.srt.mem_cache.kv.alloc.iteration_ids import IterationIds
 from sglang.srt.mem_cache.kv.alloc.runner_ids import RunnerIds
 from sglang.srt.model_executor.forward_mode import CaptureHiddenMode
 from sglang.srt.runtime_context import get_spec
+from sglang.srt.sampling.host_verify_tree import HostVerifyTree
 from sglang.srt.speculative.spec_info import SpecInput, SpecInputType
 
 logger = logging.getLogger(__name__)
@@ -42,6 +43,7 @@ class EagleVerifyInput(SpecInput):
 
     # Shape info for padding
     num_tokens_per_req: int = -1  # -1 auto-fills from draft_token_num.
+    host_tree: Optional[HostVerifyTree] = None
 
     def __post_init__(self):
         super().__init__(SpecInputType.EAGLE_VERIFY)

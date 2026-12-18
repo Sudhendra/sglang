@@ -6,6 +6,7 @@ from sglang.srt.runtime_context import (
     get_parallel,
     get_platform,
     get_schedule,
+    get_spec,
     mamba_cache_chunk_size,
     mamba_checkpoint_grid,
     mamba_track_grid,
@@ -813,16 +814,19 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         return self.dllm_config is not None
 
     def grammar_needs_sync(self) -> bool:
-        """Whether a spec algorithm that cannot advance the grammar FSM inside
-        verify() needs this batch's result processed before the next schedule."""
-        return (
-            self.has_grammar
-            and not self.spec_algorithm.is_none()
-            and not self.spec_algorithm.supports_sampling_barrier()
+        """Retire early unless the worker resolves the FSM before its first read."""
+        if not self.has_grammar or self.spec_algorithm.is_none():
+            return False
+        if get_spec().speculative_gaad:
+            from sglang.srt.speculative.gaad_adapter import can_plan_model_batch
+
+            # Retire eligible grammar batches early so EAGLE3 drafts see the
+            # committed matcher state before verification (overlap barrier is a
+            # follow-up); non-greedy and inactive grammar batches stay overlapped.
+            return can_plan_model_batch(self)
+        return not self.spec_algorithm.supports_sampling_barrier() and not (
             # Drain one step before resuming host planning on a grammar-only batch.
-            and not (
-                self.gaad_decode_only and any(r.grammar is None for r in self.reqs)
-            )
+            self.gaad_decode_only and any(r.grammar is None for r in self.reqs)
         )
 
     def custom_logit_processor_needs_sync(self, *, mixed_chunk: bool) -> bool:

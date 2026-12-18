@@ -1569,6 +1569,7 @@ def _fall_back_xpu_draft_attention_for_head_size(server_args: ServerArgs) -> Non
     )
 
 
+@_supports_combined_gaad("EAGLE3", "cuda")
 def _handle_eagle_family(server_args: ServerArgs) -> None:
     cfg = resolving_view(server_args)
     _check_oot_speculative_algorithm(
@@ -1688,6 +1689,25 @@ def _handle_eagle_family(server_args: ServerArgs) -> None:
             speculative_eagle_topk=topk,
             speculative_num_draft_tokens=draft_tokens,
         )
+
+    if cfg.speculative_gaad:
+        if cfg.attn_cp_size != 1:
+            raise ValueError(
+                "--speculative-gaad does not support context parallelism (CP > 1)."
+            )
+        if (
+            cfg.enable_multi_layer_eagle
+            or cfg.speculative_draft_window_size is not None
+        ):
+            raise ValueError(
+                "--speculative-gaad requires single-layer EAGLE3 without a draft window."
+            )
+        if cfg.speculative_eagle_topk != 1:
+            raise ValueError("--speculative-gaad requires --speculative-eagle-topk 1.")
+        if cfg.speculative_num_steps is None or cfg.speculative_num_steps < 1:
+            raise ValueError(
+                "--speculative-gaad requires --speculative-num-steps >= 1."
+            )
 
     if cfg.speculative_eagle_topk > 1 and getattr(
         model_config_of(server_args).hf_config, "dsa_draft_attends_to_own_chain", False
@@ -2027,7 +2047,7 @@ def _auto_choose_speculative_params(server_args: ServerArgs, model_arch: str) ->
     You can tune them on your own models and prompts with scripts/playground/bench_speculative.py
     """
     cfg = resolving_view(server_args)
-    if cfg.speculative_algorithm == "STANDALONE":
+    if cfg.speculative_algorithm == "STANDALONE" or cfg.speculative_gaad:
         return (3, 1, 4)
     if model_arch in ("LlamaForCausalLM", "Grok1ForCausalLM", "Grok1VForCausalLM"):
         return (5, 4, 8)

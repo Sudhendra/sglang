@@ -1,6 +1,7 @@
 """Argument resolution for standalone and model-assisted GaaD."""
 
 import argparse
+import pickle
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -9,6 +10,7 @@ import torch
 
 from sglang.srt.arg_groups import speculative_hook
 from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.arg_groups.overrides import resolution_result
 from sglang.srt.arg_groups.speculative_hook import handle_speculative_decoding
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import (
@@ -183,6 +185,91 @@ class TestCombinedGaaDArgs(CustomTestCase):
                     speculative_hook._validate_combined_gaad(
                         SimpleNamespace(**(settings | option))
                     )
+
+
+class TestEagle3GaaDArgs(CustomTestCase):
+    def resolve(self, **overrides):
+        settings = dict(
+            model_path="dummy",
+            device="cuda",
+            speculative_algorithm="EAGLE3",
+            speculative_gaad=True,
+            speculative_eagle_topk=1,
+            speculative_num_steps=3,
+            speculative_num_draft_tokens=4,
+        )
+        args = ServerArgs(**(settings | overrides))
+        args._model_config = SimpleNamespace(
+            hf_config=SimpleNamespace(architectures=["LlamaForCausalLM"])
+        )
+        handle_speculative_decoding(args)
+        return args
+
+    def test_opt_in_pickle_roundtrip(self):
+        parser = argparse.ArgumentParser()
+        ServerArgs.add_cli_args(parser)
+        for enabled in (False, True):
+            argv = ["--model-path=dummy", "--speculative-algorithm=EAGLE3"]
+            if enabled:
+                argv.append("--speculative-gaad")
+            args = ServerArgs.from_cli_args(parser.parse_args(argv))
+            self.assertIs(args.speculative_gaad, enabled)
+            roundtripped = pickle.loads(pickle.dumps(args))
+            self.assertIs(roundtripped.speculative_gaad, enabled)
+
+    def test_eagle3_registered_and_auto_chooses_topk1(self):
+        args = self.resolve()
+        self.assertEqual(resolution_result(args, "speculative_algorithm"), "EAGLE3")
+        self.assertEqual(resolution_result(args, "speculative_num_draft_tokens"), 4)
+        self.assertTrue(resolution_result(args, "speculative_gaad"))
+
+        for extra in (
+            {"grammar_backend": "xgrammar"},
+            {"disable_overlap_schedule": True},
+        ):
+            with self.subTest(extra=extra):
+                resolved = self.resolve(**extra)
+                self.assertTrue(resolution_result(resolved, "speculative_gaad"))
+
+        # Auto-choose defaults to chain topk=1 even on architectures like Llama.
+        auto_args = self.resolve(
+            speculative_eagle_topk=None,
+            speculative_num_steps=None,
+            speculative_num_draft_tokens=None,
+        )
+        self.assertEqual(resolution_result(auto_args, "speculative_eagle_topk"), 1)
+        self.assertEqual(resolution_result(auto_args, "speculative_num_steps"), 3)
+        self.assertEqual(
+            resolution_result(auto_args, "speculative_num_draft_tokens"), 4
+        )
+
+        lower_args = self.resolve(
+            speculative_algorithm="eagle3", speculative_num_draft_tokens=8
+        )
+        self.assertEqual(
+            resolution_result(lower_args, "speculative_algorithm"), "EAGLE3"
+        )
+        self.assertEqual(
+            resolution_result(lower_args, "speculative_num_draft_tokens"), 4
+        )
+
+    def test_eagle3_specific_incompatibilities(self):
+        for settings in (
+            {"speculative_algorithm": "EAGLE"},
+            {"speculative_algorithm": "NEXTN"},
+            {"speculative_algorithm": "STANDALONE"},
+            {"device": None},
+            {"attn_cp_size": 2},
+            {"enable_multi_layer_eagle": True},
+            {"speculative_draft_window_size": 128},
+            {"speculative_eagle_topk": 2},
+            {"speculative_num_steps": 0},
+        ):
+            with (
+                self.subTest(settings=settings),
+                self.assertRaisesRegex(ValueError, "--speculative-gaad"),
+            ):
+                self.resolve(**settings)
 
 
 if __name__ == "__main__":

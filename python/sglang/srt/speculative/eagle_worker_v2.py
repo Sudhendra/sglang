@@ -191,6 +191,7 @@ def _prefill_graph_max_tokens(graph_runner: Optional[BaseRunner]) -> int:
 class EagleDraftWorker(EagleDraftWorkerBase):
     # A class default: StandaloneDraftWorker skips this __init__.
     draft_lm_head_nvfp4: bool = False
+    use_gaad: bool = False
 
     # Always-present draft dispatch. init_attention_backends resolves it before
     # graph capture; the class default keeps __new__-based test harnesses on stock.
@@ -215,6 +216,18 @@ class EagleDraftWorker(EagleDraftWorkerBase):
         # Args for easy access
         self.device = get_device().device
         self.topk = get_spec().speculative_eagle_topk
+        self.use_gaad = get_spec().speculative_gaad
+        if self.use_gaad:
+            from sglang.srt.speculative.gaad_planner import (
+                _XGRAMMAR_SUPPORTS_TOKEN_JUMPS,
+            )
+
+            if not _XGRAMMAR_SUPPORTS_TOKEN_JUMPS:
+                logger.warning(
+                    "--speculative-gaad is enabled, but the installed xgrammar "
+                    "lacks GrammarMatcher.find_jump_forward_tokens(); grammar "
+                    "jumps will be skipped."
+                )
         if get_spec().speculative_use_rejection_sampling:
             assert self.topk == 1, "Chain speculative sampling supports only topk=1"
         # Decided in alloc_memory_pool, once init_lm_head has fixed the draft logits width.
@@ -867,6 +880,7 @@ class EagleDraftWorker(EagleDraftWorkerBase):
             draft_tokens,
             draft_probs,
             target_worker=self.target_worker,
+            use_gaad=self.use_gaad,
             topk=self.topk,
             num_steps=self.speculative_num_steps,
             num_draft_tokens=self.speculative_num_draft_tokens,
